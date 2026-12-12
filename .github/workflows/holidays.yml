@@ -1,0 +1,94 @@
+name: Update Korean Holidays
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 21 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch holidays
+        env:
+          HOLIDAY_API_KEY: ${{ secrets.HOLIDAY_API_KEY }}
+        run: |
+          python3 <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+          from datetime import datetime, timezone, timedelta
+
+          key = os.environ["HOLIDAY_API_KEY"]
+          year = datetime.now(timezone(timedelta(hours=9))).year
+          holidays = {}
+
+          for y in [year, year + 1]:
+              params = urllib.parse.urlencode({
+                  "serviceKey": key,
+                  "solYear": y,
+                  "numOfRows": 100,
+                  "_type": "json"
+              })
+
+              url = (
+                  "https://apis.data.go.kr/B090041/"
+                  "openapi/service/SpcdeInfoService/"
+                  "getRestDeInfo?" + params
+              )
+
+              try:
+                  with urllib.request.urlopen(url, timeout=30) as r:
+                      data = json.load(r)
+
+                  response = data["response"]
+                  if response["header"]["resultCode"] != "00":
+                      raise ValueError()
+
+                  body = response["body"]
+                  items = body["items"]
+
+                  if not items:
+                      raise ValueError()
+
+                  items = items["item"]
+                  if isinstance(items, dict):
+                      items = [items]
+
+                  if int(body["totalCount"]) > len(items):
+                      raise ValueError()
+
+                  for item in items:
+                      if item.get("isHoliday") == "Y":
+                          d = str(item["locdate"])
+                          date = f"{d[:4]}-{d[4:6]}-{d[6:]}"
+                          holidays[date] = item["dateName"]
+
+              except Exception:
+                  raise SystemExit("Holiday API request failed")
+
+          if not holidays:
+              raise SystemExit("No holiday data received")
+
+          with open("holidays.json", "w", encoding="utf-8") as f:
+              json.dump(holidays, f, ensure_ascii=False,
+                        indent=2, sort_keys=True)
+              f.write("\n")
+          PY
+
+      - name: Save holidays
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add holidays.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Korean holidays"
+            git push
+          fi
+        
